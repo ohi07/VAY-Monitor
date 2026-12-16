@@ -23,3 +23,21 @@ td,th {padding:10px 0;border-bottom:1px solid #26344a}
 td {color:#e0ebff}
 :is(td,th):first-child {text-align:left;overflow-wrap:anywhere;width:48%}
 @media(max-width:720px){section,.charts{grid-template-columns:1fr}article{padding:16px}}
+.cards {grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+.strip,.trends+p {font-size:13px;color:#acbbd1;margin:0 0 16px}
+.alerts {padding:14px 20px}
+summary {cursor:pointer;font-weight:600;color:#eff5ff}
+summary b {float:right}
+details p {margin:16px 0}
+input[type=range] {display:block;width:100%;accent-color:#59e6b6;padding:0}
+footer b {display:inline-block;margin:10px 20px 0 0}
+.trends {margin:26px 0 8px}
+.trends h2 {margin:0;font-size:20px}
+button {background:#121d2b;color:#acbbd1;border:1px solid #32435c;padding:8px 15px;cursor:pointer}
+button:first-child {border-radius:8px 0 0 8px}
+button:last-child {border-radius:0 8px 8px 0}
+button[aria-pressed=true] {background:#59e6b6;color:#081b1b;border-color:#59e6b6;font-weight:bold}
+.charts article:last-child:nth-child(3) {grid-column:1/-1}
+.charts header {font-size:12px}
+.charts h2 {margin:0}
+.charts header:first-child {margin-bottom:12px}

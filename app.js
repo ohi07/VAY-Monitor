@@ -2,21 +2,131 @@ const h = React.createElement
 const {useEffect, useState} = React
 const gb = n => (n / 2**30).toFixed(1) + ' GiB'
 const speed = n => n >= 1048576 ? (n/1048576).toFixed(2)+' MiB/s' : (n/1024).toFixed(1)+' KiB/s'
+const value = (n,unit) => n == null ? 'Unavailable' : Math.round(n)+unit
+const mint='#59e6b6', blue='#8cb6ff', amber='#f8bb78', lilac='#c5a6ff'
+const limits = [
+  ['cpu','CPU','%',90], ['ram','Memory','%',90], ['disk','Disk','%',90],
+  ['gpu','GPU','%',95], ['cpu_temp','CPU temperature','°C',90], ['gpu_temp','GPU temperature','°C',85]
+]
 
-function Chart({history, fields, max=100}) {
-  return h('svg', {viewBox:'0 0 600 120', preserveAspectRatio:'none', 'aria-hidden':true},
-    ...fields.map(([key,color]) => h('polyline', {
-      key, stroke:color, fill:'none', strokeWidth:2.5, vectorEffect:'non-scaling-stroke',
-      points:history.map((d,i) => [600-(history.length-1-i)*600/59,116-d[key]*112/max].join(',')).join(' ')
-    })))
+function loadLimits(){
+  try { return JSON.parse(localStorage.getItem('vay-limits')) || {} }
+  catch { return {} }
+}
+
+function Alerts({data,online}){
+  const [settings, setSettings] = useState(loadLimits)
+  const [saved,setSaved] = useState(true)
+  function update(key,n){
+    const next = {...settings,[key]:n}
+    setSettings(next)
+    try { localStorage.setItem('vay-limits',JSON.stringify(next)); setSaved(true) }
+    catch { setSaved(false) }
+  }
+  const active = limits.filter(([key,,,initial]) =>
+    online && data[key] != null && data[key] >= (settings[key] ?? initial))
+  return h('article',{className:'alerts'},
+    h('details',null,
+      h('summary',null,'Alert thresholds',h('b',{className:online && !active.length?'live':''},
+        online ? (active.length ? active.length+' active' : 'None active') : 'Paused')),
+      h('p',null,'Alerts appear here while a reading meets or exceeds its threshold. Changes save in this browser.'),
+      h('section',null,...limits.map(([key,name,unit,initial])=>
+        h('label',{key},name+' '+(settings[key] ?? initial)+unit,
+          h('input',{type:'range',min:1,max:unit==='%'?100:110,'aria-label':name+' threshold',
+            value:settings[key] ?? initial,onChange:e=>update(key,+e.target.value)})))),
+      !saved && h('b',null,'Browser storage unavailable. Settings apply to this tab only.')),
+    h('footer',{role:'status'},...active.map(([key,name,unit,initial])=>
+      h('b',{key},name+' ≥ '+(settings[key] ?? initial)+unit))))
+}
+
+function Chart({rows, fields, seconds, now, max=100}){
+  const step = seconds===60 ? 1 : seconds===900 ? 5 : 300
+  const end = Math.floor(now/step)*step
+  const marks = []
+  for(const [key,color] of fields){
+    let points=[], last
+    function draw(){
+      if(!points.length) return
+      const props = {key:key+marks.length, stroke:color, fill:'none', strokeWidth:2.5, vectorEffect:'non-scaling-stroke'}
+      marks.push(points.length===1
+        ? h('circle',{...props,cx:points[0][0],cy:points[0][1],r:1.5})
+        : h('polyline',{...props,points:points.join(' ')}))
+      points=[]
+    }
+    for(const row of rows){
+      const t = row.bucket ?? row.ts
+      if(t < end-seconds || t > end) continue
+      if(row[key]==null || t-last>step*2) draw()
+      if(row[key]!=null) points.push([598-(end-t)*596/seconds,116-row[key]*112/max])
+      last=t
+    }
+    draw()
+  }
+  const clock = t=> new Date(t*1000).toLocaleTimeString([],{
+    hour:'2-digit',minute:'2-digit',...(seconds===60 ? {second:'2-digit'} : {})})
+  return h(React.Fragment,null,
+    h('svg',{viewBox:'0 0 600 120',preserveAspectRatio:'none','aria-hidden':true},...marks),
+    h('header',null,clock(end-seconds),clock(end)))
+}
+
+function Trends({history}){
+  const [seconds,setSeconds] = useState(60)
+  const [stored,setStored] = useState(null)
+  const [failed,setFailed] = useState(false)
+  useEffect(()=>{
+    if(seconds===60) return
+    const controller = new AbortController()
+    let timer
+    async function refresh(){
+      try{
+        const response = await fetch('/history?seconds='+seconds,{
+          headers:{'X-VAY':'history'},signal:controller.signal})
+        if(!response.ok) throw Error()
+        const rows = await response.json()
+        if(!controller.signal.aborted){setStored(rows); setFailed(false)}
+      } catch {
+        if(!controller.signal.aborted) setFailed(true)
+      }
+      if(!controller.signal.aborted) timer=setTimeout(refresh,seconds===900?5000:30000)
+    }
+    refresh()
+    return ()=>{controller.abort();clearTimeout(timer)}
+  },[seconds])
+  const rows = seconds===60 ? history : stored
+  const d=history.at(-1)
+  const peak = Math.max(1,...(rows||[]).flatMap(x=>[x.down,x.up]))
+  const resources=[['cpu',mint,'CPU'],['ram',blue,'RAM'],['disk',amber,'Disk']]
+  if(rows?.some(r=>r.gpu!=null)) resources.push(['gpu',lilac,'GPU'])
+  const temps=[['cpu_temp',mint,'CPU'],['gpu_temp',lilac,'GPU']].filter(([key])=>rows?.some(r=>r[key]!=null))
+  function panel(title,fields,max,scale){
+    return h('article',null,
+      h('header',null,h('h2',null,title),scale),
+      ...fields.map(([key,color,text])=>h('label',{key,style:{color}},text)),
+      h(Chart,{rows,fields,seconds,now:d.ts,max}))
+  }
+  return h(React.Fragment,null,
+    h('header',{className:'trends'},h('h2',null,'Performance history'),
+      h('nav',{'aria-label':'History range'},...[[60,'1 min'],[900,'15 min'],[86400,'24 h']].map(([n,label])=>
+        h('button',{key:n,'aria-pressed':n===seconds,onClick:()=>{
+          if(seconds!==n){setStored(null);setFailed(false);setSeconds(n)}
+        }},label)))),
+    h('p',null,seconds===60?'Live samples':seconds===900?'5-second samples':'5-minute averages'),
+    !d.recording && h('p',{role:'alert'},'History storage unavailable. Live monitoring continues.'),
+    failed ? h('p',null,'History unavailable. Retrying…') :
+    !rows ? h('p',null,'Loading history…') :
+    !rows.length ? h('p',null,'Waiting for recorded samples…') :
+    h('section',{className:'charts'},
+      panel('Resource usage',resources,100,'0–100%'),
+      panel('Network traffic',[['down',mint,'↓ In'],['up',blue,'↑ Out']],peak,'Peak '+speed(peak)),
+      temps.length>0 && panel('Temperature',temps,Math.max(110,...rows.flatMap(r=>[r.cpu_temp,r.gpu_temp])),'°C')))
 }
 
 function App(){
-  const [history, setHistory] = useState([])
-  const [online, setOnline] = useState(false)
-  const [query, setQuery] = useState('')
+  const [history,setHistory] = useState([])
+  const [online,setOnline] = useState(false)
+  const [query,setQuery] = useState('')
   useEffect(()=>{
-    let ws, timer, stopped=false
+    let ws,timer,stopped=false
     function connect(){
       ws = new WebSocket('ws://'+location.host+'/live')
       ws.onmessage = event => {
@@ -30,32 +140,30 @@ function App(){
       }
     }
     connect()
-    return ()=>{stopped=true; clearTimeout(timer); ws.close()}
+    return ()=>{stopped=true;clearTimeout(timer);ws.close()}
   },[])
-  const d = history.at(-1)
+  const d=history.at(-1)
   if(!d) return h('p',null,'Connecting to VAY Monitor…')
-  const rows = d.tasks.filter(([name,pid]) => (name+' '+pid).toLowerCase().includes(query.trim().toLowerCase()))
-  const mint='#59e6b6', blue='#8cb6ff'
+  const rows=d.tasks.filter(([name,pid])=>(name+' '+pid).toLowerCase().includes(query.trim().toLowerCase()))
+  const cards=[
+    ['CPU',d.cpu,d.cores+' logical CPUs · '+(d.cpu_temp==null?'Temp unavailable':value(d.cpu_temp,'°C')),mint],
+    ['Memory',d.ram,gb(d.available)+' available of '+gb(d.memory),blue],
+    ['Disk',d.disk,gb(d.free)+' free of '+gb(d.storage),amber],
+    ...d.gpus.map(g=>[g.name,g.load,
+      (g.used==null || g.total==null?'VRAM unavailable':gb(g.used*2**20)+' / '+gb(g.total*2**20)+' VRAM')+
+      ' · '+(g.temp==null?'Temp unavailable':value(g.temp,'°C')),lilac])]
   return h(React.Fragment,null,
     h('header',null,h('strong',null,'VAY',h('span',null,' Monitor')),
       h('b',{className:online?'live':''},online?'●  Live':'Reconnecting · stale data')),
     h('h1',null,'System overview'),
     h('p',null,d.host+'  ·  '+d.os+'  ·  Up '+Math.floor(d.uptime/3600)+'h '+Math.floor(d.uptime/60%60)+'m'),
-    h('section',null,
-      ...[['CPU',d.cpu,d.cores+' logical CPUs',mint],
-          ['Memory',d.ram,gb(d.available)+' available of '+gb(d.memory),blue],
-          ['Disk',d.disk,gb(d.free)+' free of '+gb(d.storage),'#f8bb78']]
-        .map(([name,value,detail,color])=>h('article',{key:name},
-          name,h('div',null,value.toFixed(1)+'%'),
-          h('aside',null,h('i',{style:{width:value+'%',background:color}})),detail))),
-    h('section',{className:'charts'},
-      h('article',null,h('h2',null,'Resource usage'),
-        h('label',{style:{color:mint}},'CPU'),h('label',{style:{color:blue}},'Memory'),
-        h(Chart,{history,fields:[['cpu',mint],['ram',blue]]}),'Last 60 samples · 0–100%'),
-      h('article',null,h('h2',null,'Network traffic'),
-        h('label',{style:{color:mint}},'↓ '+speed(d.down)),h('label',{style:{color:blue}},'↑ '+speed(d.up)),
-        h(Chart,{history,fields:[['down',mint],['up',blue]],max:Math.max(1,...history.flatMap(x=>[x.down,x.up]))}),
-        'Last 60 samples · auto scale')),
+    h('section',{className:'cards'},...cards.map(([name,n,detail,color],key)=>h('article',{key},
+      name,h('div',null,n==null?'—':n.toFixed(1)+'%'),
+      h('aside',null,h('i',{style:{width:(n??0)+'%',background:color}})),detail))),
+    h('header',{className:'strip'},
+      h('span',null,'↓ '+speed(d.down)+'   ·   ↑ '+speed(d.up)),
+      !d.gpus.length && 'NVIDIA GPU unavailable'),
+    h(Alerts,{data:d,online}),h(Trends,{history}),
     h('article',null,h('header',null,h('h2',null,'Top processes'),
       h('input',{type:'search',placeholder:'Filter by name or PID','aria-label':'Filter processes',value:query,onChange:e=>setQuery(e.target.value)})),
       'Top 50 by resident memory',
