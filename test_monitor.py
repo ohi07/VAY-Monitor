@@ -98,3 +98,22 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["cpu"], 70)
             self.assertIsNone(rows[0]["gpu"])
+
+
+class ShutdownTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cleanup_waits_for_pending_write(self):
+        import asyncio
+        import threading
+        from aiohttp.test_utils import TestServer
+
+        started, finished = threading.Event(), threading.Event()
+
+        def slow_write(path, data):
+            started.set()
+            threading.Event().wait(0.15)
+            finished.set()
+
+        with patch("history.save", slow_write):
+            async with TestServer(app()):
+                self.assertTrue(await asyncio.to_thread(started.wait, 5))
+            self.assertTrue(finished.is_set())

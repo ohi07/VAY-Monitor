@@ -79,7 +79,10 @@ async def collect(app, pool):
         slot = data["ts"] // 5
         if slot != last_slot:
             try:
-                await asyncio.to_thread(history.save, app[database], data)
+                # Drain any pending write when the sampler pool shuts down.
+                await asyncio.get_running_loop().run_in_executor(
+                    pool, history.save, app[database], data
+                )
                 app[recording]["ok"] = True
             except sqlite3.Error:
                 logging.exception("History unavailable")
@@ -100,6 +103,7 @@ async def lifetime(app):
         for worker in workers:
             worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
+        await asyncio.to_thread(pool.shutdown)
 
 
 async def timeline(request):
