@@ -117,3 +117,37 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
             async with TestServer(app()):
                 self.assertTrue(await asyncio.to_thread(started.wait, 5))
             self.assertTrue(finished.is_set())
+
+
+class MonitorUpgradeTests(unittest.TestCase):
+    def test_existing_history_is_preserved(self):
+        import sqlite3
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "metrics.sqlite3"
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("""CREATE TABLE metrics (ts INTEGER PRIMARY KEY, cpu REAL, ram REAL,
+                    disk REAL, down REAL, up REAL, cpu_temp REAL, gpu REAL, gpu_temp REAL)""")
+                db.execute("INSERT INTO metrics (ts, cpu) VALUES (5, 60)")
+            history.save(path, dict.fromkeys(history.COLUMNS, None) | {"ts": 10, "read": 2500})
+            before, after = history.read(path, 900, 15)
+            self.assertEqual(before["cpu"], 60)
+            self.assertIsNone(before["read"])
+            self.assertEqual(after["read"], 2500)
+
+    def test_disk_counters(self):
+        from monitor import io_rates
+        old = SimpleNamespace(read_bytes=10, write_bytes=20)
+        new = SimpleNamespace(read_bytes=510, write_bytes=0)
+        self.assertEqual(io_rates(old, new, 2), (250, 0))
+        self.assertEqual(io_rates(None, new, 0), (None, None))
+
+    @patch("sensors.shutil.which", return_value="nvidia-smi")
+    @patch("sensors.subprocess.check_output")
+    def test_gpu_power_and_fan(self, run, _):
+        run.return_value = "GPU, 95, 67, 600, 1024, 123.5, 40\nGPU, 0, 37, 0, 1024, N/A, 0"
+        a, b = sensors.nvidia()
+        self.assertEqual(a["watts"], 123.5)
+        self.assertEqual(a["fan"], 40)
+        self.assertIsNone(b["watts"])
+        self.assertEqual(b["fan"], 0)

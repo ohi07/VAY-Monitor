@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
 import logging
+import os
 import platform
 import sqlite3
-
+import sys
+import webbrowser
 import time
 from pathlib import Path
 
@@ -21,11 +23,23 @@ def rate(current, previous, elapsed):
     return max(0, current - previous) / elapsed if elapsed > 0 else 0
 
 
+def io_rates(previous, current, elapsed):
+    if previous is None or current is None or elapsed <= 0:
+        return None, None
+    return (rate(current.read_bytes, previous.read_bytes, elapsed),
+            rate(current.write_bytes, previous.write_bytes, elapsed))
+
+
 def sample(previous):
     now = time.monotonic()
     net = psutil.net_io_counters()
-    counters = (now, net.bytes_recv, net.bytes_sent) if net else (now, 0, 0)
-    start, rx, tx = previous or counters
+    try:
+        io = psutil.disk_io_counters()
+    except (OSError, psutil.Error, RuntimeError):
+        io = None
+    start, old_net, old_io = previous or (now, None, None)
+    read, write = io_rates(old_io, io, now - start)
+    connected = net is not None and old_net is not None
     ram = psutil.virtual_memory()
     disk = psutil.disk_usage(ROOT.anchor)
     tasks = []
@@ -33,13 +47,14 @@ def sample(previous):
         info = proc.info
         if info["memory_info"]:
             tasks.append([info["name"] or "Unknown", proc.pid, info["memory_info"].rss])
-    return (counters if net else None), dict(
+    return (now, net, io), dict(
+        per_cpu=psutil.cpu_percent(percpu=True), read=read, write=write,
         host=platform.node(), os=platform.system(), cores=psutil.cpu_count(),
         uptime=int(time.time() - psutil.boot_time()), cpu=psutil.cpu_percent(),
         ram=ram.percent, memory=ram.total, available=ram.available,
         disk=disk.percent, storage=disk.total, free=disk.free,
-        down=rate(counters[1], rx, now - start),
-        up=rate(counters[2], tx, now - start),
+        down=rate(net.bytes_recv, old_net.bytes_recv, now - start) if connected else 0,
+        up=rate(net.bytes_sent, old_net.bytes_sent, now - start) if connected else 0,
         tasks=sorted(tasks, key=lambda row: -row[2])[:50],
     )
 
@@ -62,6 +77,16 @@ async def poll_hardware(app):
         await asyncio.sleep(3)
 
 
+async def poll_drives(app):
+    while True:
+        try:
+            app[hardware]["drives"] = await asyncio.to_thread(sensors.drive_health)
+        except Exception:
+            logging.exception("Drive status unavailable")
+            app[hardware]["drives"] = []
+        await asyncio.sleep(60)
+
+
 async def collect(app, pool):
     previous = None
     last_slot = None
@@ -74,8 +99,9 @@ async def collect(app, pool):
             continue
         data.update(app[hardware])
         data["ts"] = int(time.time())
-        for field, key in (("gpu", "load"), ("gpu_temp", "temp")):
-            data[field] = max((g[key] for g in data["gpus"] if g[key] is not None), default=None)
+        for field, key in (("gpu", "load"), ("gpu_temp", "temp"),
+                           ("gpu_watts", "watts"), ("gpu_fan", "fan")):
+            data[field] = max((g[key] for g in data["gpus"] if g.get(key) is not None), default=None)
         slot = data["ts"] // 5
         if slot != last_slot:
             try:
@@ -98,7 +124,8 @@ async def collect(app, pool):
 
 async def lifetime(app):
     with ThreadPoolExecutor(max_workers=1) as pool:
-        workers = [asyncio.create_task(poll_hardware(app)), asyncio.create_task(collect(app, pool))]
+        workers = [asyncio.create_task(task) for task in
+                   (poll_hardware(app), poll_drives(app), collect(app, pool))]
         yield
         for worker in workers:
             worker.cancel()
@@ -150,7 +177,7 @@ def app(path=ROOT / "metrics.sqlite3"):
     server = web.Application()
     server[clients] = set()
     server[database] = path
-    server[hardware] = {"gpus": [], "cpu_temp": None}
+    server[hardware] = {"gpus": [], "cpu_temp": None, "drives": []}
     server[recording] = {"ok": False}
     server.router.add_get("/history", timeline)
     server.cleanup_ctx.append(lifetime)
@@ -167,5 +194,21 @@ def app(path=ROOT / "metrics.sqlite3"):
     return server
 
 
+def main():
+    path = ROOT / "metrics.sqlite3"
+    packaged = getattr(sys, "frozen", False)
+    if packaged:
+        directory = Path(os.environ["LOCALAPPDATA"]) / "VAY Monitor Data"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "metrics.sqlite3"
+
+    def ready(message):
+        print(message, flush=True)
+        if packaged and "--no-browser" not in sys.argv:
+            webbrowser.open("http://" + HOST)
+
+    web.run_app(app(path), host="127.0.0.1", port=8765, handler_cancellation=True, print=ready)
+
+
 if __name__ == "__main__":
-    web.run_app(app(), host="127.0.0.1", port=8765, handler_cancellation=True)
+    main()

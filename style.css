@@ -37,7 +37,16 @@ button {background:#121d2b;color:#acbbd1;border:1px solid #32435c;padding:8px 15
 button:first-child {border-radius:8px 0 0 8px}
 button:last-child {border-radius:0 8px 8px 0}
 button[aria-pressed=true] {background:#59e6b6;color:#081b1b;border-color:#59e6b6;font-weight:bold}
-.charts article:last-child:nth-child(3) {grid-column:1/-1}
+.charts article:last-child:nth-child(odd) {grid-column:1/-1}
 .charts header {font-size:12px}
 .charts h2 {margin:0}
 .charts header:first-child {margin-bottom:12px}
+.hardware {margin-bottom:14px;padding:16px 20px}
+.hardware h2 {margin:0}
+.hardware p {margin:10px 0 16px}
+.cores {grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin:16px 0 0}
+.cores div {font-size:12px;color:#acbbd1;font-weight:500}
+.cores aside {margin:6px 0}
+.report {color:#acbbd1;font-size:13px;margin-bottom:12px}
+button:disabled {opacity:.5;cursor:default}
+button:not(:disabled):hover {border-color:#59e6b6}

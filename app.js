@@ -14,6 +14,78 @@ function loadLimits(){
   catch { return {} }
 }
 
+function exportCSV(rows, seconds){
+  const columns = {
+    cpu:'cpu_pct',ram:'ram_pct',disk:'disk_pct',down:'download_Bps',up:'upload_Bps',
+    read:'disk_read_Bps',write:'disk_write_Bps',cpu_temp:'cpu_C',gpu:'gpu_pct',
+    gpu_temp:'gpu_C',gpu_watts:'gpu_W',gpu_fan:'gpu_fan_pct'
+  }
+  const lines = [['time_utc', ...Object.values(columns)].join(',')]
+  for(const row of rows){
+    const time = new Date((row.bucket ?? row.ts)*1000).toISOString()
+    const readings = Object.keys(columns).map(k=>Number.isFinite(row[k]) ? row[k] : '')
+    lines.push([time,...readings].join(','))
+  }
+  const url = URL.createObjectURL(new Blob([lines.join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}))
+  const link = document.createElement('a')
+  link.href=url
+  link.download='VAY-Monitor-'+seconds+'s-'+Date.now()+'.csv'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(url),30000)
+}
+
+function Notifications({active,online}){
+  const [enabled,setEnabled]=useState(false)
+  const [error,setError]=useState('')
+  const seen=React.useRef(new Set())
+  const last=React.useRef(new Map())
+  async function toggle(){
+    if(enabled){ setEnabled(false);return }
+    try {
+      if(await Notification.requestPermission()!=='granted'){
+        setError('Notifications disabled by browser permissions.')
+        return
+      }
+      setError('')
+      setEnabled(true)
+    } catch { setError('Desktop notifications unavailable.') }
+  }
+  useEffect(()=>{
+    if(!enabled || !online){seen.current.clear();return}
+    const now=Date.now()
+    for(const [key,name,unit,initial] of active){
+      if(seen.current.has(key) || now-(last.current.get(key)??0)<60000) continue
+      try {
+        new Notification('VAY Monitor',{body:name+' reached '+initial+unit,tag:'vay-'+key})
+        last.current.set(key,now)
+      } catch {
+        setEnabled(false)
+        setError('Desktop notifications unavailable.')
+        break
+      }
+    }
+    seen.current=new Set(active.map(([key])=>key))
+  },[active,enabled,online])
+  if(!('Notification' in window)) return h('p',null,'Desktop notifications unavailable.')
+  return h('footer',null,
+    h('button',{type:'button','aria-pressed':enabled,onClick:toggle},
+      enabled?'Disable desktop alerts':'Enable desktop alerts'),
+    error && h('p',{role:'status'},error))
+}
+
+function Hardware({data}){
+  const io=n=>n==null?'Unavailable':speed(n)
+  return h('article',{className:'hardware'},
+    h('header',null,h('h2',null,'Storage activity'),
+      h('span',null,'Read '+io(data.read)+' · Write '+io(data.write))),
+    h('p',null,data.drives.length ? data.drives.map(d=>'Disk '+d.id+' · '+d.status).join('  /  ') :
+      'Drive health unavailable'),
+    h('details',null,h('summary',null,'Logical CPU usage ('+data.per_cpu.length+')'),
+      h('section',{className:'cores'},...data.per_cpu.map((load,i)=>
+        h('div',{key:i},h('header',null,'CPU '+i,h('span',null,value(load,'%'))),
+          h('aside',null,h('i',{style:{width:load+'%',background:mint}})))))))
+}
+
 function Alerts({data,online}){
   const [settings, setSettings] = useState(loadLimits)
   const [saved,setSaved] = useState(true)
@@ -34,6 +106,8 @@ function Alerts({data,online}){
         h('label',{key},name+' '+(settings[key] ?? initial)+unit,
           h('input',{type:'range',min:1,max:unit==='%'?100:110,'aria-label':name+' threshold',
             value:settings[key] ?? initial,onChange:e=>update(key,+e.target.value)})))),
+      h(Notifications,{online,active:active.map(([key,name,unit,initial])=>
+        [key,name,unit,settings[key]??initial])}),
       !saved && h('b',null,'Browser storage unavailable. Settings apply to this tab only.')),
     h('footer',{role:'status'},...active.map(([key,name,unit,initial])=>
       h('b',{key},name+' ≥ '+(settings[key] ?? initial)+unit))))
@@ -95,6 +169,7 @@ function Trends({history}){
   const rows = seconds===60 ? history : stored
   const d=history.at(-1)
   const peak = Math.max(1,...(rows||[]).flatMap(x=>[x.down,x.up]))
+  const ioPeak=Math.max(1,...(rows||[]).flatMap(x=>[x.read??0,x.write??0]))
   const resources=[['cpu',mint,'CPU'],['ram',blue,'RAM'],['disk',amber,'Disk']]
   if(rows?.some(r=>r.gpu!=null)) resources.push(['gpu',lilac,'GPU'])
   const temps=[['cpu_temp',mint,'CPU'],['gpu_temp',lilac,'GPU']].filter(([key])=>rows?.some(r=>r[key]!=null))
@@ -110,7 +185,8 @@ function Trends({history}){
         h('button',{key:n,'aria-pressed':n===seconds,onClick:()=>{
           if(seconds!==n){setStored(null);setFailed(false);setSeconds(n)}
         }},label)))),
-    h('p',null,seconds===60?'Live samples':seconds===900?'5-second samples':'5-minute averages'),
+    h('header',{className:'report'},seconds===60?'Live samples':seconds===900?'5-second samples':'5-minute averages',
+      h('button',{disabled:failed || !rows?.length,onClick:()=>exportCSV(rows,seconds)},'Export CSV')),
     !d.recording && h('p',{role:'alert'},'History storage unavailable. Live monitoring continues.'),
     failed ? h('p',null,'History unavailable. Retrying…') :
     !rows ? h('p',null,'Loading history…') :
@@ -118,6 +194,7 @@ function Trends({history}){
     h('section',{className:'charts'},
       panel('Resource usage',resources,100,'0–100%'),
       panel('Network traffic',[['down',mint,'↓ In'],['up',blue,'↑ Out']],peak,'Peak '+speed(peak)),
+      rows.some(r=>r.read!=null) && panel('Disk activity',[['read',mint,'Read'],['write',amber,'Write']],ioPeak,'Peak '+speed(ioPeak)),
       temps.length>0 && panel('Temperature',temps,Math.max(110,...rows.flatMap(r=>[r.cpu_temp,r.gpu_temp])),'°C')))
 }
 
@@ -151,7 +228,8 @@ function App(){
     ['Disk',d.disk,gb(d.free)+' free of '+gb(d.storage),amber],
     ...d.gpus.map(g=>[g.name,g.load,
       (g.used==null || g.total==null?'VRAM unavailable':gb(g.used*2**20)+' / '+gb(g.total*2**20)+' VRAM')+
-      ' · '+(g.temp==null?'Temp unavailable':value(g.temp,'°C')),lilac])]
+      ' · '+(g.temp==null?'Temp unavailable':value(g.temp,'°C'))+
+      ' · Power '+value(g.watts,' W')+' · Fan '+value(g.fan,'%'),lilac])]
   return h(React.Fragment,null,
     h('header',null,h('strong',null,'VAY',h('span',null,' Monitor')),
       h('b',{className:online?'live':''},online?'●  Live':'Reconnecting · stale data')),
@@ -163,7 +241,7 @@ function App(){
     h('header',{className:'strip'},
       h('span',null,'↓ '+speed(d.down)+'   ·   ↑ '+speed(d.up)),
       !d.gpus.length && 'NVIDIA GPU unavailable'),
-    h(Alerts,{data:d,online}),h(Trends,{history}),
+    h(Hardware,{data:d}),h(Alerts,{data:d,online}),h(Trends,{history}),
     h('article',null,h('header',null,h('h2',null,'Top processes'),
       h('input',{type:'search',placeholder:'Filter by name or PID','aria-label':'Filter processes',value:query,onChange:e=>setQuery(e.target.value)})),
       'Top 50 by resident memory',

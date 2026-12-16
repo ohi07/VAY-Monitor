@@ -22,7 +22,7 @@ def nvidia():
         return []
     try:
         output = subprocess.check_output(
-            [executable, "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total",
+            [executable, "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,fan.speed",
              "--format=csv,noheader,nounits"],
             text=True, errors="replace", timeout=2, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -31,10 +31,12 @@ def nvidia():
         return []
     devices = []
     for row in csv.reader(output.splitlines(), skipinitialspace=True):
-        if len(row) == 5:
-            name, load, temp, used, total = row
+        if len(row) in (5, 7):
+            name, load, temp, used, total = row[:5]
+            watts, fan = row[5:] or (None, None)
             devices.append(dict(name=name, load=number(load), temp=number(temp),
-                                used=number(used), total=number(total)))
+                                used=number(used), total=number(total),
+                                watts=number(watts), fan=number(fan)))
     return devices
 
 
@@ -70,3 +72,25 @@ def cpu_temperature():
               if name.lower() in {"coretemp", "k10temp", "zenpower", "cpu_thermal", "cpu-thermal"}
               for sensor in sensors]
     return max((v for v in values if v is not None), default=None)
+
+
+def drive_health():
+    """Read Windows storage-provider status without requesting elevation."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import pythoncom
+        import win32com.client
+    except ImportError:
+        return []
+    pythoncom.CoInitialize()
+    try:
+        service = win32com.client.GetObject(r"winmgmts:\\.\root\Microsoft\Windows\Storage")
+        rows = service.ExecQuery("SELECT DeviceId, HealthStatus FROM MSFT_PhysicalDisk")
+        labels = {0: "Healthy", 1: "Warning", 2: "Unhealthy"}
+        return [{"id": str(row.DeviceId), "status": labels.get(row.HealthStatus, "Unknown")}
+                for row in rows]
+    except pythoncom.com_error:
+        return []
+    finally:
+        pythoncom.CoUninitialize()

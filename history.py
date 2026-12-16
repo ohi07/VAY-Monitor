@@ -3,7 +3,8 @@ import sqlite3
 from contextlib import closing
 
 DAY = 86400
-COLUMNS = ("cpu", "ram", "disk", "down", "up", "cpu_temp", "gpu", "gpu_temp")
+ADDED = ("read", "write", "gpu_watts", "gpu_fan")
+COLUMNS = ("cpu", "ram", "disk", "down", "up", "cpu_temp", "gpu", "gpu_temp") + ADDED
 
 
 def save(path, sample):
@@ -12,7 +13,15 @@ def save(path, sample):
         db.execute("""CREATE TABLE IF NOT EXISTS metrics (
             ts INTEGER PRIMARY KEY, cpu REAL, ram REAL, disk REAL,
             down REAL, up REAL, cpu_temp REAL, gpu REAL, gpu_temp REAL)""")
-        db.execute("INSERT OR REPLACE INTO metrics VALUES (?,?,?,?,?,?,?,?,?)",
+        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            existing = {row[1] for row in db.execute("PRAGMA table_info(metrics)")}
+            for name in ADDED:
+                if name not in existing:
+                    db.execute(f"ALTER TABLE metrics ADD COLUMN {name} REAL")
+            db.execute("PRAGMA user_version=1")
+        fields = ", ".join(("ts", *COLUMNS))
+        placeholders = ", ".join(["?"] * (1 + len(COLUMNS)))
+        db.execute(f"INSERT OR REPLACE INTO metrics ({fields}) VALUES ({placeholders})",
                    [slot] + [sample[key] for key in COLUMNS])
         db.execute("DELETE FROM metrics WHERE ts <= ?", (slot - DAY,))
 
